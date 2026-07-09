@@ -1,6 +1,6 @@
 import express from "express";
 import { getMiPerfil, getMisPedidos, getPedidoById, createPedidoMayorista, enviarContacto } from "../controllers/mayoristaController.js";
-import { authenticateMayorista, authenticateToken } from "../middleware/auth.js";
+import { authenticateMayorista, authenticateToken, requireAdmin } from "../middleware/auth.js";
 
 const router = express.Router();
 
@@ -13,6 +13,6 @@ router.get("/pedidos/:id", authenticateMayorista, getPedidoById);
 router.post("/contacto", authenticateMayorista, enviarContacto);
 
 // Crear pedido mayorista (solo admin)
-router.post("/pedidos", authenticateToken, createPedidoMayorista);
+router.post("/pedidos", authenticateToken, requireAdmin, createPedidoMayorista);
 
 export default router;

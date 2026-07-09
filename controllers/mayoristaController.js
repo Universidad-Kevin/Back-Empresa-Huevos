@@ -92,6 +92,11 @@ export const createPedidoMayorista = async (req, res) => {
     if (!cliente_id || !items?.length) {
       return res.status(400).json({ error: "cliente_id e items son requeridos" });
     }
+    for (const item of items) {
+      if (!item.producto_id || !Number.isInteger(item.cantidad) || item.cantidad < 1) {
+        return res.status(400).json({ error: "Item con producto_id o cantidad inválidos" });
+      }
+    }
 
     const [clienteRows] = await conn.execute(
       "SELECT id, nombre_empresa, contacto_nombre, email FROM clientes WHERE id = ? AND estado = 'activo'",
@@ -100,9 +105,34 @@ export const createPedidoMayorista = async (req, res) => {
     if (clienteRows.length === 0) return res.status(404).json({ error: "Cliente mayorista no encontrado" });
     const cliente = clienteRows[0];
 
-    const total = items.reduce((s, i) => s + i.precio_unitario * i.cantidad, 0);
-
     await conn.beginTransaction();
+
+    // SELECT FOR UPDATE: bloquea las filas de productos para evitar condiciones
+    // de carrera y usa el precio/stock reales de la BD, no los que envía el cliente
+    // (SDI-169 — mismo patrón que pedidosController.createPedido).
+    const itemsVerificados = [];
+    for (const item of items) {
+      const [rows] = await conn.execute(
+        "SELECT id, nombre, precio, stock FROM productos WHERE id = ? AND estado = 'activo' FOR UPDATE",
+        [item.producto_id]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return res.status(400).json({ error: `Producto ${item.producto_id} no encontrado o inactivo` });
+      }
+      if (rows[0].stock < item.cantidad) {
+        await conn.rollback();
+        return res.status(400).json({ error: `Stock insuficiente para "${rows[0].nombre}"` });
+      }
+      itemsVerificados.push({
+        producto_id: rows[0].id,
+        nombre_producto: rows[0].nombre,
+        precio_unitario: parseFloat(rows[0].precio),
+        cantidad: item.cantidad,
+      });
+    }
+
+    const total = itemsVerificados.reduce((s, i) => s + i.precio_unitario * i.cantidad, 0);
 
     const [result] = await conn.execute(
       "INSERT INTO pedidos (cliente_id, usuario_id, total, nota, metodo_pago, estado) VALUES (?, NULL, ?, ?, ?, 'pendiente')",
@@ -110,7 +140,7 @@ export const createPedidoMayorista = async (req, res) => {
     );
     const pedidoId = result.insertId;
 
-    for (const item of items) {
+    for (const item of itemsVerificados) {
       await conn.execute(
         "INSERT INTO detalle_pedidos (pedido_id, producto_id, cantidad, precio_unitario, nombre_producto) VALUES (?, ?, ?, ?, ?)",
         [pedidoId, item.producto_id, item.cantidad, item.precio_unitario, item.nombre_producto]
